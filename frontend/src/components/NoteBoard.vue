@@ -34,12 +34,20 @@ async function syncAndFlushActive(): Promise<boolean> {
   return store.flushActiveNote()
 }
 
-async function handleSelectTab(id: number): Promise<void> {
+function syncAndFlushActiveInBackground(): void {
+  const prevId = store.activeNoteId
+  syncEditorDraft()
+  if (prevId !== undefined) {
+    store.flushNoteInBackground(prevId)
+  }
+}
+
+function handleSelectTab(id: number): void {
   if (store.activeNoteId === id) {
     return
   }
   syncEditorDraft()
-  await store.selectNote(id)
+  store.selectNote(id)
 }
 
 async function handleCreateTab(): Promise<void> {
@@ -82,7 +90,7 @@ async function handleDeleteTab(note: Note): Promise<void> {
   await store.deleteNote(note.id)
 }
 
-function handleContentUpdate(noteId: number, value: string): void {
+function handleContentUpdate(value: string, noteId: number): void {
   store.updateDraftContent(noteId, value)
 }
 
@@ -216,8 +224,32 @@ function formatUpdatedAt(iso: string): string {
   })
 }
 
+function hasTabStatusDot(id: number): boolean {
+  return store.isNoteSaveFailed(id) || store.isNoteSaving(id) || store.isNoteDirty(id)
+}
+
+function getTabActionTitle(id: number): string {
+  if (store.isNoteSaveFailed(id)) {
+    return '后台保存失败（点击删除页签）'
+  }
+  if (store.isNoteSaving(id)) {
+    return '正在后台保存（点击删除页签）'
+  }
+  if (store.isNoteDirty(id)) {
+    return '有未保存更改（点击删除页签）'
+  }
+  return '删除页签'
+}
+
+function handleRetryFailedSaves(): void {
+  syncEditorDraft()
+  void store.retryFailedSaves()
+}
+
 defineExpose({
   syncAndFlushActive,
+  syncAndFlushActiveInBackground,
+  syncEditorDraft,
 })
 </script>
 
@@ -226,7 +258,18 @@ defineExpose({
     <!-- 错误提示 -->
     <div v-if="store.error || uploadError" class="notice-banner notice-error">
       <span>{{ store.error || uploadError }}</span>
-      <button type="button" class="btn btn-ghost" @click="clearNotice">关闭</button>
+      <div class="notice-actions">
+        <button
+          v-if="store.error && store.hasFailedSaves"
+          type="button"
+          class="btn btn-ghost"
+          :disabled="store.hasSavingNotes"
+          @click="handleRetryFailedSaves"
+        >
+          {{ store.hasSavingNotes ? '保存中...' : '重试保存' }}
+        </button>
+        <button type="button" class="btn btn-ghost" @click="clearNotice">关闭</button>
+      </div>
     </div>
 
     <!-- 加载中状态 -->
@@ -318,14 +361,22 @@ defineExpose({
             <button
               type="button"
               class="tab-close-btn"
-              :class="{ 'is-dirty': store.isNoteDirty(note.id) }"
-              :title="store.isNoteDirty(note.id) ? '有未保存更改（点击删除页签）' : '删除页签'"
+              :class="{ 'is-dirty': hasTabStatusDot(note.id) }"
+              :title="getTabActionTitle(note.id)"
               aria-label="删除页签"
               :disabled="store.deletingId === note.id"
               @click.stop="handleDeleteTab(note)"
             >
               <span class="tab-close-icon" aria-hidden="true">×</span>
-              <span v-if="store.isNoteDirty(note.id)" class="tab-dirty-dot" aria-hidden="true" />
+              <span
+                v-if="hasTabStatusDot(note.id)"
+                class="tab-dirty-dot"
+                :class="{
+                  'is-failed': store.isNoteSaveFailed(note.id),
+                  'is-saving': !store.isNoteSaveFailed(note.id) && store.isNoteSaving(note.id),
+                }"
+                aria-hidden="true"
+              />
             </button>
           </div>
         </div>
@@ -338,7 +389,7 @@ defineExpose({
           :note-id="store.activeNote.id"
           :model-value="store.activeNote.content"
           :upload-image="store.uploadImage"
-          @update:model-value="handleContentUpdate(store.activeNote.id, $event)"
+          @update:model-value="handleContentUpdate"
           @save="syncAndFlushActive"
           @upload-error="handleUploadError"
         />
@@ -365,6 +416,13 @@ defineExpose({
   padding: 0.7rem 1rem;
   border-radius: 10px;
   font-size: 0.88rem;
+}
+
+.notice-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
 }
 
 .notice-error {
@@ -558,6 +616,26 @@ defineExpose({
   border-radius: 999px;
   background: var(--primary-color);
   flex-shrink: 0;
+}
+
+.tab-dirty-dot.is-saving {
+  animation: tab-dot-pulse 1s ease-in-out infinite;
+}
+
+.tab-dirty-dot.is-failed {
+  background: var(--danger-color);
+}
+
+@keyframes tab-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
 }
 
 .tab-close-btn.is-dirty .tab-close-icon {

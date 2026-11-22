@@ -18,15 +18,16 @@ interface NoteSnapshot {
 }
 
 interface NoteSaveContext {
+  deletingId: Ref<number | undefined>
+  error: Ref<string | undefined>
+  failedSaveIds: Ref<Set<number>>
   notes: Ref<Note[]>
   savedSnapshots: Ref<Map<number, NoteSnapshot>>
   savingIds: Ref<Set<number>>
-  error: Ref<string | undefined>
-  autoSaveTimers: Map<number, ReturnType<typeof setTimeout>>
-  inFlightSaves: Map<number, Promise<boolean>>
 }
 
 const AUTO_SAVE_DELAY_MS = 1000
+const RETRY_DELAYS_MS = [2000, 5000] as const
 const SORT_ORDER_STEP = 1024
 const MAX_SAFE_INT32_ORDER = 2_000_000_000
 
@@ -156,7 +157,33 @@ function clearTimer(timers: Map<number, ReturnType<typeof setTimeout>>, id: numb
   }
 }
 
+function clearAllTimers(timers: Map<number, ReturnType<typeof setTimeout>>): void {
+  for (const timer of timers.values()) {
+    clearTimeout(timer)
+  }
+  timers.clear()
+}
+
+function runIdsSequentially(
+  ids: Iterable<number>,
+  task: (id: number) => Promise<boolean>,
+): Promise<boolean> {
+  let chain = Promise.resolve(true)
+  for (const id of ids) {
+    chain = chain.then(async (prevOk) => {
+      const ok = await task(id)
+      return prevOk && ok
+    })
+  }
+  return chain
+}
+
 function createSaveHelper(ctx: NoteSaveContext) {
+  const autoSaveTimers = new Map<number, ReturnType<typeof setTimeout>>()
+  const retryTimers = new Map<number, ReturnType<typeof setTimeout>>()
+  const retryCounts = new Map<number, number>()
+  const inFlightSaves = new Map<number, Promise<boolean>>()
+
   function findNote(id: number): Note | undefined {
     return ctx.notes.value.find((item) => item.id === id)
   }
@@ -165,13 +192,62 @@ function createSaveHelper(ctx: NoteSaveContext) {
     return hasNoteDiff(findNote(id), ctx.savedSnapshots.value.get(id))
   }
 
+  function isNoteSaving(id: number): boolean {
+    return ctx.savingIds.value.has(id)
+  }
+
+  function isNoteSaveFailed(id: number): boolean {
+    return ctx.failedSaveIds.value.has(id)
+  }
+
+  function isNoteRemovedOrDeleting(id: number): boolean {
+    return ctx.deletingId.value === id || !findNote(id)
+  }
+
+  function clearNotePendingWork(id: number): void {
+    clearTimer(autoSaveTimers, id)
+    clearTimer(retryTimers, id)
+    retryCounts.delete(id)
+  }
+
+  function clearAllPendingWork(): void {
+    clearAllTimers(autoSaveTimers)
+    clearAllTimers(retryTimers)
+    retryCounts.clear()
+    ctx.failedSaveIds.value.clear()
+  }
+
+  function resetRetryState(id: number): void {
+    clearTimer(retryTimers, id)
+    retryCounts.delete(id)
+  }
+
   function scheduleAutoSave(id: number): void {
-    clearTimer(ctx.autoSaveTimers, id)
+    clearTimer(autoSaveTimers, id)
+    clearTimer(retryTimers, id)
     const timer = setTimeout(() => {
-      ctx.autoSaveTimers.delete(id)
+      autoSaveTimers.delete(id)
       void saveNote(id)
     }, AUTO_SAVE_DELAY_MS)
-    ctx.autoSaveTimers.set(id, timer)
+    autoSaveTimers.set(id, timer)
+  }
+
+  function scheduleRetryIfEligible(id: number): void {
+    if (isNoteRemovedOrDeleting(id) || !isNoteDirty(id)) {
+      return
+    }
+    const attempt = retryCounts.get(id) ?? 0
+    const delay = RETRY_DELAYS_MS[attempt]
+    if (delay === undefined) {
+      return
+    }
+    retryCounts.set(id, attempt + 1)
+    clearTimer(retryTimers, id)
+    const timer = setTimeout(() => {
+      retryTimers.delete(id)
+      void saveNote(id)
+    }, delay)
+    retryTimers.set(id, timer)
   }
 
   function applySavedMeta(id: number, saved: NoteMeta): void {
@@ -205,6 +281,9 @@ function createSaveHelper(ctx: NoteSaveContext) {
   }
 
   function rescheduleIfEditedDuringFlight(id: number): void {
+    if (isNoteRemovedOrDeleting(id)) {
+      return
+    }
     const current = findNote(id)
     const snap = ctx.savedSnapshots.value.get(id)
     if (!current || !snap) {
@@ -222,8 +301,9 @@ function createSaveHelper(ctx: NoteSaveContext) {
     dirty: { content: boolean; meta: boolean },
   ): Promise<boolean> {
     const { id } = note
+    clearTimer(retryTimers, id)
     ctx.savingIds.value.add(id)
-    ctx.error.value = undefined
+    ctx.failedSaveIds.value.delete(id)
     try {
       if (dirty.meta) {
         const savedMeta = await updateNoteMetaItem(id, {
@@ -236,22 +316,35 @@ function createSaveHelper(ctx: NoteSaveContext) {
         const savedNote = await updateNoteContentItem(id, { content: note.content })
         applySavedContent(id, savedNote)
       }
+      retryCounts.delete(id)
+      if (ctx.failedSaveIds.value.size === 0) {
+        ctx.error.value = undefined
+      }
       rescheduleIfEditedDuringFlight(id)
       return true
     } catch (err) {
+      if (isNoteRemovedOrDeleting(id)) {
+        return false
+      }
+      ctx.failedSaveIds.value.add(id)
       ctx.error.value = extractErrorMessage(err, '保存记事页签失败')
+      scheduleRetryIfEligible(id)
       return false
     } finally {
       ctx.savingIds.value.delete(id)
-      ctx.inFlightSaves.delete(id)
+      inFlightSaves.delete(id)
     }
   }
 
   async function saveNote(id: number): Promise<boolean> {
-    clearTimer(ctx.autoSaveTimers, id)
-    const pending = ctx.inFlightSaves.get(id)
+    clearTimer(autoSaveTimers, id)
+    clearTimer(retryTimers, id)
+    const pending = inFlightSaves.get(id)
     if (pending) {
-      await pending
+      const ok = await pending
+      if (!ok || isNoteRemovedOrDeleting(id)) {
+        return ok
+      }
       if (isNoteDirty(id)) {
         return saveNote(id)
       }
@@ -260,29 +353,39 @@ function createSaveHelper(ctx: NoteSaveContext) {
 
     const note = findNote(id)
     const snap = ctx.savedSnapshots.value.get(id)
-    if (!note) {
+    if (!note || ctx.deletingId.value === id) {
       return false
     }
     const meta = hasMetaDiff(note, snap)
     const content = hasContentDiff(note, snap)
     if (!meta && !content) {
+      ctx.failedSaveIds.value.delete(id)
+      retryCounts.delete(id)
       return true
     }
     if (meta && note.title.trim() === '') {
+      ctx.failedSaveIds.value.add(id)
       ctx.error.value = '记事页签标题不能为空'
       return false
     }
 
     const savePromise = executeSave(note, { content, meta })
-    ctx.inFlightSaves.set(id, savePromise)
+    inFlightSaves.set(id, savePromise)
     return savePromise
   }
 
   async function flushNote(id: number): Promise<boolean> {
-    clearTimer(ctx.autoSaveTimers, id)
-    const pending = ctx.inFlightSaves.get(id)
+    clearTimer(autoSaveTimers, id)
+    clearTimer(retryTimers, id)
+    const pending = inFlightSaves.get(id)
     if (pending) {
-      await pending
+      const ok = await pending
+      if (!ok || isNoteRemovedOrDeleting(id)) {
+        return ok
+      }
+    }
+    if (isNoteRemovedOrDeleting(id)) {
+      return true
     }
     if (isNoteDirty(id)) {
       return saveNote(id)
@@ -290,8 +393,59 @@ function createSaveHelper(ctx: NoteSaveContext) {
     return true
   }
 
+  function flushNoteInBackground(id: number): void {
+    if (!isNoteDirty(id) && !inFlightSaves.has(id)) {
+      clearTimer(autoSaveTimers, id)
+      clearTimer(retryTimers, id)
+      return
+    }
+    void flushNote(id)
+  }
+
+  async function flushAllNotes(): Promise<boolean> {
+    const pendingIds = new Set<number>()
+    for (const item of ctx.notes.value) {
+      if (isNoteDirty(item.id) || ctx.failedSaveIds.value.has(item.id)) {
+        pendingIds.add(item.id)
+      }
+    }
+    for (const id of inFlightSaves.keys()) {
+      pendingIds.add(id)
+    }
+    for (const id of autoSaveTimers.keys()) {
+      pendingIds.add(id)
+    }
+    for (const id of retryTimers.keys()) {
+      pendingIds.add(id)
+    }
+
+    return runIdsSequentially(pendingIds, async (id) => {
+      if (isNoteRemovedOrDeleting(id) && !inFlightSaves.has(id)) {
+        return true
+      }
+      const ok = await flushNote(id)
+      return ok || isNoteRemovedOrDeleting(id)
+    })
+  }
+
+  async function retryFailedSaves(): Promise<boolean> {
+    const targetIds = new Set<number>(ctx.failedSaveIds.value)
+    for (const item of ctx.notes.value) {
+      if (isNoteDirty(item.id)) {
+        targetIds.add(item.id)
+      }
+    }
+    return runIdsSequentially(targetIds, async (id) => {
+      resetRetryState(id)
+      if (isNoteRemovedOrDeleting(id)) {
+        return true
+      }
+      return flushNote(id)
+    })
+  }
+
   async function saveNoteMetaOnly(id: number): Promise<boolean> {
-    const pending = ctx.inFlightSaves.get(id)
+    const pending = inFlightSaves.get(id)
     if (pending) {
       await pending
     }
@@ -316,9 +470,17 @@ function createSaveHelper(ctx: NoteSaveContext) {
   }
 
   return {
+    clearAllPendingWork,
+    clearNotePendingWork,
     findNote,
+    flushAllNotes,
     flushNote,
+    flushNoteInBackground,
     isNoteDirty,
+    isNoteSaveFailed,
+    isNoteSaving,
+    resetRetryState,
+    retryFailedSaves,
     saveNote,
     saveNoteMetaOnly,
     scheduleAutoSave,
@@ -336,13 +498,12 @@ export const useNoteStore = defineStore('note', () => {
 
   const savedSnapshots = ref<Map<number, NoteSnapshot>>(new Map())
   const savingIds = ref<Set<number>>(new Set())
-  const autoSaveTimers = new Map<number, ReturnType<typeof setTimeout>>()
-  const inFlightSaves = new Map<number, Promise<boolean>>()
+  const failedSaveIds = ref<Set<number>>(new Set())
 
   const helper = createSaveHelper({
-    autoSaveTimers,
+    deletingId,
     error,
-    inFlightSaves,
+    failedSaveIds,
     notes,
     savedSnapshots,
     savingIds,
@@ -355,6 +516,8 @@ export const useNoteStore = defineStore('note', () => {
     return helper.findNote(activeNoteId.value)
   })
 
+  const hasSavingNotes = computed(() => savingIds.value.size > 0)
+  const hasFailedSaves = computed(() => failedSaveIds.value.size > 0)
   const hasUnsavedOrSaving = computed(
     () => savingIds.value.size > 0 || notes.value.some((item) => helper.isNoteDirty(item.id)),
   )
@@ -364,6 +527,7 @@ export const useNoteStore = defineStore('note', () => {
     error.value = undefined
     try {
       const list = await fetchNotes()
+      helper.clearAllPendingWork()
       notes.value = list
       savedSnapshots.value = new Map(list.map((item) => [item.id, toSnapshot(item)]))
       const stillExists =
@@ -392,10 +556,12 @@ export const useNoteStore = defineStore('note', () => {
       return
     }
     note.content = content
+    helper.resetRetryState(id)
     if (helper.isNoteDirty(id)) {
       helper.scheduleAutoSave(id)
     } else {
-      clearTimer(autoSaveTimers, id)
+      helper.clearNotePendingWork(id)
+      failedSaveIds.value.delete(id)
     }
   }
 
@@ -405,10 +571,14 @@ export const useNoteStore = defineStore('note', () => {
       return
     }
     note.title = title
+    helper.resetRetryState(id)
     if (title.trim() !== '' && helper.isNoteDirty(id)) {
       helper.scheduleAutoSave(id)
-    } else if (title.trim() === '') {
-      clearTimer(autoSaveTimers, id)
+    } else if (title.trim() === '' || !helper.isNoteDirty(id)) {
+      helper.clearNotePendingWork(id)
+      if (!helper.isNoteDirty(id)) {
+        failedSaveIds.value.delete(id)
+      }
     }
   }
 
@@ -419,25 +589,34 @@ export const useNoteStore = defineStore('note', () => {
     }
     if (note.title.trim() === '') {
       note.title = savedSnapshots.value.get(id)?.title ?? '未命名记事'
-      clearTimer(autoSaveTimers, id)
+      helper.clearNotePendingWork(id)
+      if (!helper.isNoteDirty(id)) {
+        failedSaveIds.value.delete(id)
+      }
       return true
     }
     return helper.flushNote(id)
   }
 
-  async function selectNote(id: number): Promise<void> {
-    if (activeNoteId.value === id) {
+  function selectNote(id: number): void {
+    const prevId = activeNoteId.value
+    if (prevId === id) {
       return
     }
-    await flushActiveNote()
     activeNoteId.value = id
+    if (prevId !== undefined) {
+      helper.flushNoteInBackground(prevId)
+    }
   }
 
   async function createNote(title?: string): Promise<Note | undefined> {
     if (creating.value) {
       return undefined
     }
-    await flushActiveNote()
+    const prevId = activeNoteId.value
+    if (prevId !== undefined) {
+      helper.flushNoteInBackground(prevId)
+    }
     creating.value = true
     error.value = undefined
     try {
@@ -486,7 +665,7 @@ export const useNoteStore = defineStore('note', () => {
   }
 
   async function deleteNote(id: number): Promise<boolean> {
-    clearTimer(autoSaveTimers, id)
+    helper.clearNotePendingWork(id)
     deletingId.value = id
     error.value = undefined
     try {
@@ -497,6 +676,7 @@ export const useNoteStore = defineStore('note', () => {
       }
       savedSnapshots.value.delete(id)
       savingIds.value.delete(id)
+      failedSaveIds.value.delete(id)
       if (activeNoteId.value === id) {
         const nextTab = notes.value[idx] ?? notes.value[idx - 1]
         activeNoteId.value = nextTab?.id
@@ -530,15 +710,23 @@ export const useNoteStore = defineStore('note', () => {
     deleteNote,
     deletingId,
     error,
+    failedSaveIds,
     flushActiveNote,
+    flushAllNotes: helper.flushAllNotes,
     flushNote: helper.flushNote,
+    flushNoteInBackground: helper.flushNoteInBackground,
+    hasFailedSaves,
+    hasSavingNotes,
     hasUnsavedOrSaving,
     isNoteDirty: helper.isNoteDirty,
+    isNoteSaveFailed: helper.isNoteSaveFailed,
+    isNoteSaving: helper.isNoteSaving,
     loadNotes,
     loaded,
     loading,
     notes,
     reorderNote,
+    retryFailedSaves: helper.retryFailedSaves,
     saveNote: helper.saveNote,
     selectNote,
     updateDraftContent,

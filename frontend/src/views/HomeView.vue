@@ -18,6 +18,7 @@ const store = useScheduleStore()
 const noteStore = useNoteStore()
 
 const activeView = ref<MainViewMode>('schedules')
+const notesMounted = ref(false)
 const noteBoardRef = ref<InstanceType<typeof NoteBoard> | undefined>(undefined)
 const noteEditorZoom = ref(DEFAULT_EDITOR_ZOOM)
 
@@ -41,16 +42,19 @@ useInfiniteScroll({
   sentinelRef,
 })
 
-async function switchMainView(mode: MainViewMode): Promise<void> {
+function switchMainView(mode: MainViewMode): void {
   if (activeView.value === mode) {
     return
   }
   if (activeView.value === 'notes') {
-    await noteBoardRef.value?.syncAndFlushActive()
+    noteBoardRef.value?.syncAndFlushActiveInBackground()
   }
   activeView.value = mode
-  if (mode === 'notes' && !noteStore.loaded) {
-    await noteStore.loadNotes()
+  if (mode === 'notes') {
+    notesMounted.value = true
+    if (!noteStore.loaded && !noteStore.loading) {
+      void noteStore.loadNotes()
+    }
   }
 }
 
@@ -63,16 +67,23 @@ async function handleSaveActiveNote(): Promise<void> {
 }
 
 async function handleRefreshNotes(): Promise<void> {
-  await noteBoardRef.value?.syncAndFlushActive()
+  noteBoardRef.value?.syncEditorDraft()
+  const flushed = await noteStore.flushAllNotes()
+  if (!flushed) {
+    return
+  }
   await noteStore.loadNotes()
 }
 
 async function handleCreateNote(): Promise<void> {
-  await noteBoardRef.value?.syncAndFlushActive()
+  noteBoardRef.value?.syncEditorDraft()
   await noteStore.createNote()
 }
 
 function handleBeforeUnload(event: BeforeUnloadEvent): void {
+  if (notesMounted.value) {
+    noteBoardRef.value?.syncEditorDraft()
+  }
   if (noteStore.hasUnsavedOrSaving) {
     event.preventDefault()
     event.returnValue = ''
@@ -177,11 +188,29 @@ onBeforeUnmount(() => {
           type="button"
           role="tab"
           :aria-selected="activeView === 'notes'"
-          class="tab-btn"
+          class="tab-btn tab-btn-notes"
           :class="{ active: activeView === 'notes' }"
           @click="switchMainView('notes')"
         >
-          记事板
+          <span>记事板</span>
+          <span
+            v-if="
+              activeView !== 'notes' && (noteStore.hasFailedSaves || noteStore.hasUnsavedOrSaving)
+            "
+            class="tab-status-dot"
+            :class="{
+              'is-failed': noteStore.hasFailedSaves,
+              'is-saving': !noteStore.hasFailedSaves && noteStore.hasSavingNotes,
+            }"
+            :title="
+              noteStore.hasFailedSaves
+                ? '记事后台保存失败'
+                : noteStore.hasSavingNotes
+                  ? '记事正在后台保存'
+                  : '记事有未保存更改'
+            "
+            aria-hidden="true"
+          />
         </button>
       </div>
 
@@ -225,7 +254,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <template v-if="activeView === 'schedules'">
+    <div v-show="activeView === 'schedules'" class="schedule-view">
       <!-- 筛选、排序与搜索栏 -->
       <ScheduleToolbar
         v-model:sort-mode="store.sortMode"
@@ -233,6 +262,23 @@ onBeforeUnmount(() => {
         v-model:type-filter="store.typeFilter"
         v-model:search-query="store.searchQuery"
       />
+
+      <!-- 记事后台保存异常提示（切回日程列表后依然可见） -->
+      <div v-if="noteStore.error" class="notice-banner notice-error">
+        <span>记事后台保存异常：{{ noteStore.error }}</span>
+        <div class="notice-actions">
+          <button
+            v-if="noteStore.hasFailedSaves"
+            type="button"
+            class="btn btn-ghost"
+            :disabled="noteStore.hasSavingNotes"
+            @click="noteStore.retryFailedSaves()"
+          >
+            {{ noteStore.hasSavingNotes ? '保存中...' : '重试保存' }}
+          </button>
+          <button type="button" class="btn btn-ghost" @click="noteStore.clearError()">关闭</button>
+        </div>
+      </div>
 
       <!-- 接口错误提示 -->
       <div v-if="store.error" class="notice-banner notice-error">
@@ -270,7 +316,7 @@ onBeforeUnmount(() => {
           <TimeRangeConnectors
             :entries="store.displayedSchedules"
             :list-el="scheduleListRef"
-            :enabled="store.sortMode === 'time' && !isNarrowScreen"
+            :enabled="activeView === 'schedules' && store.sortMode === 'time' && !isNarrowScreen"
             @gutter-change="connectorGutterPx = $event"
           />
 
@@ -305,9 +351,14 @@ onBeforeUnmount(() => {
         @create="handleCreate"
         @update="handleUpdate"
       />
-    </template>
+    </div>
 
-    <NoteBoard v-else ref="noteBoardRef" v-model:zoom="noteEditorZoom" />
+    <NoteBoard
+      v-if="notesMounted"
+      v-show="activeView === 'notes'"
+      ref="noteBoardRef"
+      v-model:zoom="noteEditorZoom"
+    />
   </main>
 </template>
 
@@ -316,6 +367,12 @@ onBeforeUnmount(() => {
   max-width: 960px;
   margin: 0 auto;
   padding: 2rem 1.25rem 4rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.35rem;
+}
+
+.schedule-view {
   display: flex;
   flex-direction: column;
   gap: 1.35rem;
@@ -337,6 +394,40 @@ onBeforeUnmount(() => {
   gap: 1rem;
 }
 
+.tab-btn-notes {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.tab-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--primary-color);
+  flex-shrink: 0;
+}
+
+.tab-status-dot.is-saving {
+  animation: nav-dot-pulse 1s ease-in-out infinite;
+}
+
+.tab-status-dot.is-failed {
+  background: var(--danger-color);
+}
+
+@keyframes nav-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+}
+
 .header-actions {
   display: flex;
   align-items: center;
@@ -353,6 +444,13 @@ onBeforeUnmount(() => {
   padding: 0.7rem 1rem;
   border-radius: 10px;
   font-size: 0.88rem;
+}
+
+.notice-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
 }
 
 .notice-error {

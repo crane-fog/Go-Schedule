@@ -17,8 +17,9 @@ import { trailing } from '@milkdown/kit/plugin/trailing'
 import { upload, uploadConfig, type Uploader } from '@milkdown/kit/plugin/upload'
 import { commonmark } from '@milkdown/kit/preset/commonmark'
 import { gfm } from '@milkdown/kit/preset/gfm'
+import { Plugin, PluginKey } from '@milkdown/kit/prose/state'
 import { Decoration } from '@milkdown/kit/prose/view'
-import { getMarkdown, replaceAll } from '@milkdown/kit/utils'
+import { $prose, getMarkdown, replaceAll } from '@milkdown/kit/utils'
 import '@milkdown/kit/prose/view/style/prosemirror.css'
 import '@milkdown/kit/prose/tables/style/tables.css'
 import { extractErrorMessage } from '@/api/client'
@@ -36,7 +37,7 @@ const { modelValue, noteId, uploadImage } = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  'update:modelValue': [value: string]
+  'update:modelValue': [value: string, noteId: number]
   save: []
   'upload-error': [message: string]
 }>()
@@ -52,7 +53,31 @@ let editorInstance: Editor | undefined = undefined
 let editorReady = false
 let destroyed = false
 let suppressUpdate = false
+let hasUserEditSinceExternalSync = false
+let activeEditorNoteId = noteId
 let lastEmittedMarkdown = modelValue
+
+const editTrackerPlugin = $prose(
+  () =>
+    new Plugin({
+      key: new PluginKey('MILKDOWN_EDIT_TRACKER'),
+      state: {
+        apply(tr) {
+          if (
+            !suppressUpdate &&
+            (tr.docChanged || tr.storedMarksSet) &&
+            tr.getMeta('addToHistory') !== false
+          ) {
+            hasUserEditSinceExternalSync = true
+          }
+          return undefined
+        },
+        init() {
+          return undefined
+        },
+      },
+    }),
+)
 
 function showZoomBadge(): void {
   zoomBadgeVisible.value = true
@@ -149,37 +174,45 @@ function configureEditor(ctx: Ctx, root: HTMLElement): void {
   }))
 
   ctx.get(listenerCtx).markdownUpdated((_ctx, markdown) => {
-    if (suppressUpdate) {
+    if (suppressUpdate || !hasUserEditSinceExternalSync || activeEditorNoteId !== noteId) {
+      return
+    }
+    if (markdown === lastEmittedMarkdown) {
       return
     }
     lastEmittedMarkdown = markdown
-    emit('update:modelValue', markdown)
+    emit('update:modelValue', markdown, activeEditorNoteId)
   })
 
   configureTextColor(ctx)
 }
 
 function getCurrentMarkdown(): string {
-  if (!editorInstance || !editorReady) {
+  if (!editorInstance || !editorReady || activeEditorNoteId !== noteId) {
     return modelValue
   }
   return editorInstance.action(getMarkdown())
 }
 
 function syncNow(): string {
-  const current = getCurrentMarkdown()
+  if (!editorInstance || !editorReady || activeEditorNoteId !== noteId) {
+    return modelValue
+  }
+  const current = editorInstance.action(getMarkdown())
   if (current !== lastEmittedMarkdown) {
     lastEmittedMarkdown = current
-    emit('update:modelValue', current)
+    emit('update:modelValue', current, activeEditorNoteId)
   }
   return current
 }
 
-function applyExternalMarkdown(markdown: string): void {
+function applyExternalMarkdown(targetNoteId: number, markdown: string): void {
   if (!editorInstance || !editorReady) {
     return
   }
   suppressUpdate = true
+  hasUserEditSinceExternalSync = false
+  activeEditorNoteId = targetNoteId
   try {
     lastEmittedMarkdown = markdown
     editorInstance.action(replaceAll(markdown, true))
@@ -212,11 +245,11 @@ watch(
       return
     }
     if (nextId !== prevId) {
-      applyExternalMarkdown(nextValue)
+      applyExternalMarkdown(nextId, nextValue)
       return
     }
     if (nextValue !== lastEmittedMarkdown) {
-      applyExternalMarkdown(nextValue)
+      applyExternalMarkdown(nextId, nextValue)
     }
   },
 )
@@ -227,11 +260,15 @@ onMounted(async () => {
     return
   }
 
+  activeEditorNoteId = noteId
+  lastEmittedMarkdown = modelValue
+
   const editor = Editor.make()
     .config((ctx) => configureEditor(ctx, root))
     .use(commonmark)
     .use(resizableImageView)
     .use(textColorPlugins)
+    .use(editTrackerPlugin)
     .use(gfm)
     .use(history)
     .use(clipboard)
@@ -248,6 +285,9 @@ onMounted(async () => {
     return
   }
   editorReady = true
+  if (activeEditorNoteId !== noteId || lastEmittedMarkdown !== modelValue) {
+    applyExternalMarkdown(noteId, modelValue)
+  }
 })
 
 onBeforeUnmount(() => {
