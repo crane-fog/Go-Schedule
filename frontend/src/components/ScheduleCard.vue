@@ -202,20 +202,41 @@ const secondaryRuleText = computed(() => {
   color: #2563eb;
 }
 
-.type-time_range,
-.type-time_range_end {
+.type-time_range {
   background: rgba(139, 92, 246, 0.14);
   color: #7c3aed;
 }
 
 .type-time_range_start {
-  background: rgba(245, 158, 11, 0.14);
-  color: #d97706;
+  background: rgba(74, 222, 128, 0.18);
+  color: #22b358;
+}
+
+.type-time_range_end {
+  background: rgba(153, 27, 27, 0.15);
+  color: #991b1b;
 }
 
 .type-recurring {
-  background: rgba(14, 165, 233, 0.12);
-  color: #0284c7;
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+}
+
+@media (prefers-color-scheme: dark) {
+  .type-time_range_start {
+    background: rgba(74, 222, 128, 0.16);
+    color: #4ade80;
+  }
+
+  .type-time_range_end {
+    background: rgba(153, 27, 27, 0.28);
+    color: #dc2626;
+  }
+
+  .type-recurring {
+    background: rgba(248, 113, 113, 0.18);
+    color: #ff6b6b;
+  }
 }
 
 .card-desc,
