@@ -9,6 +9,7 @@ import (
 	"schedule/internal/schedule"
 	"schedule/internal/storage"
 	"strings"
+	_ "time/tzdata"
 )
 
 func main() {

@@ -130,6 +130,71 @@ paths:
                                         data:
                                             message: one_time 类型必须提供 happen_time
 
+    /api/v1/schedules/range:
+        get:
+            tags: [schedules]
+            operationId: listScheduleRange
+            summary: 按时间范围查询日程发生实例
+            description: |
+                按左闭右开时间区间 `[from, to)` 查询日程发生实例，结果按 `occur_at` 升序排列。
+                - `from` 选填，默认为服务端当前时间；
+                - `to` 选填，默认为服务端当前时间的 7 天后；若最终 `from >= to` 返回 `code=400`；
+                - `one_time`：`from <= happen_time < to` 时命中；
+                - `time_range`：与 `[from, to)` 存在时间交集时命中；
+                - `recurring`：按规则展开在 `[from, to)` 内的每一次发生，每次发生独立作为一条记录返回，附带 `occurrence_index` 与该次是否完成（`done`）。
+            parameters:
+                - name: from
+                  in: query
+                  required: false
+                  description: 查询起始时间（包含），RFC3339 格式；省略时默认为服务端当前时间
+                  schema:
+                      type: string
+                      format: date-time
+                - name: to
+                  in: query
+                  required: false
+                  description: 查询结束时间（不包含），RFC3339 格式；省略时默认为服务端当前时间的 7 天后
+                  schema:
+                      type: string
+                      format: date-time
+            responses:
+                "200":
+                    description: 成功时 `data` 为按时间升序排列的发生实例数组；参数错误时 `code=400`
+                    content:
+                        application/json:
+                            schema:
+                                oneOf:
+                                    - $ref: "#/components/schemas/ScheduleRangeResponse"
+                                    - $ref: "#/components/schemas/ErrorResponse"
+                            examples:
+                                success:
+                                    value:
+                                        code: 200
+                                        data:
+                                            - schedule_id: 2
+                                              title: 项目评审
+                                              type: time_range
+                                              priority: 1
+                                              done: false
+                                              occur_at: "2026-11-03T09:00:00Z"
+                                              start_at: "2026-11-03T09:00:00Z"
+                                              end_at: "2026-11-03T10:00:00Z"
+                                              occurrence_index: null
+                                            - schedule_id: 3
+                                              title: 站会
+                                              type: recurring
+                                              priority: 0
+                                              done: true
+                                              occur_at: "2026-11-04T01:00:00Z"
+                                              start_at: null
+                                              end_at: null
+                                              occurrence_index: 1
+                                invalidRequest:
+                                    value:
+                                        code: 400
+                                        data:
+                                            message: to 必须晚于 from
+
     /api/v1/schedules/{id}:
         put:
             tags: [schedules]
@@ -665,6 +730,66 @@ components:
                 data:
                     type: array
                     items: { $ref: "#/components/schemas/Schedule" }
+
+        ScheduleOccurrence:
+            type: object
+            required:
+                [
+                    schedule_id,
+                    title,
+                    type,
+                    priority,
+                    done,
+                    occur_at,
+                    start_at,
+                    end_at,
+                    occurrence_index,
+                ]
+            properties:
+                schedule_id:
+                    type: integer
+                    format: int64
+                    description: 所属日程 ID
+                title: { type: string, minLength: 1 }
+                description:
+                    type: string
+                    description: 日程描述（可选）
+                type:
+                    type: string
+                    enum: [one_time, time_range, recurring]
+                    description: 日程类型
+                priority: { type: integer, default: 0 }
+                done:
+                    type: boolean
+                    description: 该次日程是否已完成（`recurring` 根据 `occurrence_index` 是否在 `completed_indices` 中计算）
+                occur_at:
+                    type: string
+                    format: date-time
+                    description: 本次发生时间（`one_time` 为 `happen_time`；`time_range` 为 `start_at`；`recurring` 为本次展开时间），返回结果按此字段升序排序
+                start_at:
+                    type: string
+                    format: date-time
+                    nullable: true
+                    description: 仅 `time_range` 使用，其他类型为 `null`
+                end_at:
+                    type: string
+                    format: date-time
+                    nullable: true
+                    description: 仅 `time_range` 使用，其他类型为 `null`
+                occurrence_index:
+                    type: integer
+                    minimum: 1
+                    nullable: true
+                    description: 仅 `recurring` 使用，表示第几次发生（从 1 开始）；其他类型为 `null`
+
+        ScheduleRangeResponse:
+            type: object
+            required: [code, data]
+            properties:
+                code: { type: integer, enum: [200] }
+                data:
+                    type: array
+                    items: { $ref: "#/components/schemas/ScheduleOccurrence" }
 
         DeleteScheduleResponse:
             type: object

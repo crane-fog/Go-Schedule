@@ -1,14 +1,18 @@
 package handler
 
 import (
+	"fmt"
 	"schedule/internal/openapi"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
 type ScheduleService interface {
 	GetSchedules() ([]openapi.Schedule, error)
+	GetSchedulesInRange(from, to *time.Time) ([]openapi.ScheduleOccurrence, error)
 	CreateSchedule(req *openapi.CreateScheduleRequest) (*openapi.Schedule, error)
 	UpdateSchedule(id int64, req *openapi.UpdateScheduleRequest) (*openapi.Schedule, error)
 	DeleteSchedule(id int64) (*openapi.DeleteScheduleResponseData, error)
@@ -26,6 +30,7 @@ func (h *ScheduleHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	schedules := rg.Group("/schedules")
 	{
 		schedules.GET("", h.GetSchedules)
+		schedules.GET("/range", h.GetSchedulesInRange)
 		schedules.POST("", h.CreateSchedule)
 		schedules.PUT("/:id", h.UpdateSchedule)
 		schedules.DELETE("/:id", h.DeleteSchedule)
@@ -39,6 +44,37 @@ func (h *ScheduleHandler) GetSchedules(c *gin.Context) {
 		return
 	}
 	writeJSON(c, openapi.ScheduleListResponse{Code: 200, Data: result})
+}
+
+func (h *ScheduleHandler) GetSchedulesInRange(c *gin.Context) {
+	from, err := parseOptionalTimeQuery(c, "from")
+	if err != nil {
+		writeErrorWithCode(c, 400, err.Error())
+		return
+	}
+	to, err := parseOptionalTimeQuery(c, "to")
+	if err != nil {
+		writeErrorWithCode(c, 400, err.Error())
+		return
+	}
+	result, err := h.scheduleService.GetSchedulesInRange(from, to)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	writeJSON(c, openapi.ScheduleRangeResponse{Code: 200, Data: result})
+}
+
+func parseOptionalTimeQuery(c *gin.Context, name string) (*time.Time, error) {
+	raw := strings.TrimSpace(c.Query(name))
+	if raw == "" {
+		return nil, nil
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s 参数格式错误，请使用 RFC3339 时间格式", name)
+	}
+	return &parsed, nil
 }
 
 func (h *ScheduleHandler) CreateSchedule(c *gin.Context) {

@@ -84,6 +84,11 @@ func validateRecurrence(r *openapi.Recurrence) error {
 	if r.Count != nil && *r.Count < 1 {
 		return badRequest("recurrence.count 必须大于等于 1")
 	}
+	if r.Timezone != "" {
+		if _, err := time.LoadLocation(r.Timezone); err != nil {
+			return badRequest("recurrence.timezone 必须是合法的 IANA 时区")
+		}
+	}
 	for _, idx := range r.CompletedIndices {
 		if idx < 1 {
 			return badRequest("recurrence.completed_indices 中的序号必须大于等于 1")
