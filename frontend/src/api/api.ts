@@ -138,6 +138,11 @@ export interface ErrorResponseData {
 export type ListNotes200Response = ErrorResponse | NoteListResponse;
 
 /**
+ * @type ListScheduleRange200Response
+ */
+export type ListScheduleRange200Response = ErrorResponse | ScheduleRangeResponse;
+
+/**
  * @type ListSchedules200Response
  */
 export type ListSchedules200Response = ErrorResponse | ScheduleListResponse;
@@ -316,6 +321,62 @@ export const ScheduleListResponseCodeEnum = {
 } as const;
 
 export type ScheduleListResponseCodeEnum = typeof ScheduleListResponseCodeEnum[keyof typeof ScheduleListResponseCodeEnum];
+
+export interface ScheduleOccurrence {
+    /**
+     * 所属日程 ID
+     */
+    'schedule_id': number;
+    'title': string;
+    /**
+     * 日程描述（可选）
+     */
+    'description'?: string;
+    /**
+     * 日程类型
+     */
+    'type': ScheduleOccurrenceTypeEnum;
+    'priority': number;
+    /**
+     * 该次日程是否已完成（`recurring` 根据 `occurrence_index` 是否在 `completed_indices` 中计算）
+     */
+    'done': boolean;
+    /**
+     * 本次发生时间（`one_time` 为 `happen_time`；`time_range` 为 `start_at`；`recurring` 为本次展开时间），返回结果按此字段升序排序
+     */
+    'occur_at': string;
+    /**
+     * 仅 `time_range` 使用，其他类型为 `null`
+     */
+    'start_at': string | null;
+    /**
+     * 仅 `time_range` 使用，其他类型为 `null`
+     */
+    'end_at': string | null;
+    /**
+     * 仅 `recurring` 使用，表示第几次发生（从 1 开始）；其他类型为 `null`
+     */
+    'occurrence_index': number | null;
+}
+
+export const ScheduleOccurrenceTypeEnum = {
+    OneTime: 'one_time',
+    TimeRange: 'time_range',
+    Recurring: 'recurring',
+} as const;
+
+export type ScheduleOccurrenceTypeEnum = typeof ScheduleOccurrenceTypeEnum[keyof typeof ScheduleOccurrenceTypeEnum];
+
+export interface ScheduleRangeResponse {
+    'code': ScheduleRangeResponseCodeEnum;
+    'data': Array<ScheduleOccurrence>;
+}
+
+export const ScheduleRangeResponseCodeEnum = {
+    NUMBER_200: 200,
+} as const;
+
+export type ScheduleRangeResponseCodeEnum = typeof ScheduleRangeResponseCodeEnum[keyof typeof ScheduleRangeResponseCodeEnum];
 
 export interface ScheduleResponse {
     'code': ScheduleResponseCodeEnum;
@@ -1050,6 +1111,50 @@ export const SchedulesApiAxiosParamCreator = function (configuration?: Configura
             };
         },
         /**
+         * 按左闭右开时间区间 `[from, to)` 查询日程发生实例，结果按 `occur_at` 升序排列。 - `from` 选填，默认为服务端当前时间； - `to` 选填，默认为服务端当前时间的 7 天后；若最终 `from >= to` 返回 `code=400`； - `one_time`：`from <= happen_time < to` 时命中； - `time_range`：与 `[from, to)` 存在时间交集时命中； - `recurring`：按规则展开在 `[from, to)` 内的每一次发生，每次发生独立作为一条记录返回，附带 `occurrence_index` 与该次是否完成（`done`）。 
+         * @summary 按时间范围查询日程发生实例
+         * @param {string} [from] 查询起始时间（包含），RFC3339 格式；省略时默认为服务端当前时间
+         * @param {string} [to] 查询结束时间（不包含），RFC3339 格式；省略时默认为服务端当前时间的 7 天后
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listScheduleRange: async (from?: string, to?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/api/v1/schedules/range`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (from !== undefined) {
+                localVarQueryParameter['from'] = (from as any instanceof Date) ?
+                    (from as any).toISOString() :
+                    from;
+            }
+
+            if (to !== undefined) {
+                localVarQueryParameter['to'] = (to as any instanceof Date) ?
+                    (to as any).toISOString() :
+                    to;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * 
          * @summary 获取日程列表
          * @param {*} [options] Override http request option.
@@ -1154,6 +1259,20 @@ export const SchedulesApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * 按左闭右开时间区间 `[from, to)` 查询日程发生实例，结果按 `occur_at` 升序排列。 - `from` 选填，默认为服务端当前时间； - `to` 选填，默认为服务端当前时间的 7 天后；若最终 `from >= to` 返回 `code=400`； - `one_time`：`from <= happen_time < to` 时命中； - `time_range`：与 `[from, to)` 存在时间交集时命中； - `recurring`：按规则展开在 `[from, to)` 内的每一次发生，每次发生独立作为一条记录返回，附带 `occurrence_index` 与该次是否完成（`done`）。 
+         * @summary 按时间范围查询日程发生实例
+         * @param {string} [from] 查询起始时间（包含），RFC3339 格式；省略时默认为服务端当前时间
+         * @param {string} [to] 查询结束时间（不包含），RFC3339 格式；省略时默认为服务端当前时间的 7 天后
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listScheduleRange(from?: string, to?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ListScheduleRange200Response>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listScheduleRange(from, to, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['SchedulesApi.listScheduleRange']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * 
          * @summary 获取日程列表
          * @param {*} [options] Override http request option.
@@ -1209,6 +1328,16 @@ export const SchedulesApiFactory = function (configuration?: Configuration, base
             return localVarFp.deleteSchedule(requestParameters.id, options).then((request) => request(axios, basePath));
         },
         /**
+         * 按左闭右开时间区间 `[from, to)` 查询日程发生实例，结果按 `occur_at` 升序排列。 - `from` 选填，默认为服务端当前时间； - `to` 选填，默认为服务端当前时间的 7 天后；若最终 `from >= to` 返回 `code=400`； - `one_time`：`from <= happen_time < to` 时命中； - `time_range`：与 `[from, to)` 存在时间交集时命中； - `recurring`：按规则展开在 `[from, to)` 内的每一次发生，每次发生独立作为一条记录返回，附带 `occurrence_index` 与该次是否完成（`done`）。 
+         * @summary 按时间范围查询日程发生实例
+         * @param {SchedulesApiListScheduleRangeRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listScheduleRange(requestParameters: SchedulesApiListScheduleRangeRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<ListScheduleRange200Response> {
+            return localVarFp.listScheduleRange(requestParameters.from, requestParameters.to, options).then((request) => request(axios, basePath));
+        },
+        /**
          * 
          * @summary 获取日程列表
          * @param {*} [options] Override http request option.
@@ -1248,6 +1377,21 @@ export interface SchedulesApiDeleteScheduleRequest {
 }
 
 /**
+ * Request parameters for listScheduleRange operation in SchedulesApi.
+ */
+export interface SchedulesApiListScheduleRangeRequest {
+    /**
+     * 查询起始时间（包含），RFC3339 格式；省略时默认为服务端当前时间
+     */
+    readonly from?: string
+
+    /**
+     * 查询结束时间（不包含），RFC3339 格式；省略时默认为服务端当前时间的 7 天后
+     */
+    readonly to?: string
+}
+
+/**
  * Request parameters for updateSchedule operation in SchedulesApi.
  */
 export interface SchedulesApiUpdateScheduleRequest {
@@ -1283,6 +1427,17 @@ export class SchedulesApi extends BaseAPI {
      */
     public deleteSchedule(requestParameters: SchedulesApiDeleteScheduleRequest, options?: RawAxiosRequestConfig) {
         return SchedulesApiFp(this.configuration).deleteSchedule(requestParameters.id, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 按左闭右开时间区间 `[from, to)` 查询日程发生实例，结果按 `occur_at` 升序排列。 - `from` 选填，默认为服务端当前时间； - `to` 选填，默认为服务端当前时间的 7 天后；若最终 `from >= to` 返回 `code=400`； - `one_time`：`from <= happen_time < to` 时命中； - `time_range`：与 `[from, to)` 存在时间交集时命中； - `recurring`：按规则展开在 `[from, to)` 内的每一次发生，每次发生独立作为一条记录返回，附带 `occurrence_index` 与该次是否完成（`done`）。 
+     * @summary 按时间范围查询日程发生实例
+     * @param {SchedulesApiListScheduleRangeRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listScheduleRange(requestParameters: SchedulesApiListScheduleRangeRequest = {}, options?: RawAxiosRequestConfig) {
+        return SchedulesApiFp(this.configuration).listScheduleRange(requestParameters.from, requestParameters.to, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
